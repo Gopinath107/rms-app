@@ -4,6 +4,10 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.*;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -212,10 +216,10 @@ public class RisPortalEmployeeService {
 						isActive, isLocked, companyId, firstName, lastName, roles, perms, isSuperAdmin
 				));
 			}
-		} catch (Exception e) {
+		} catch (SQLException e) {
 			log.error("Error querying RIS Portal user auth for {}: {}", identifier, e.getMessage(), e);
+			throw new PortalAccessClient.Unavailable(e);
 		}
-		return Optional.empty();
 	}
 
 	/**
@@ -234,6 +238,53 @@ public class RisPortalEmployeeService {
 			return Optional.empty();
 		}
 		return Optional.of(user);
+	}
+
+	/**
+	 * Atomically consumes a short-lived RIS-issued RMS launch code and returns its
+	 * RIS email. The browser only carries the opaque code; it never sends a password.
+	 */
+	public Optional<String> consumeRmsLaunchCode(String code) {
+		if (code == null || !code.matches("[A-Za-z0-9_-]{43}")) {
+			return Optional.empty();
+		}
+		String sql = """
+				WITH consumed AS (
+					UPDATE hrms.refresh_token
+					SET is_revoked = true
+					WHERE token_hash = ?
+					  AND token_type = 'RMS_CODE'
+					  AND is_revoked = false
+					  AND expires_at > LOCALTIMESTAMP
+					RETURNING user_id
+				)
+				SELECT u.email
+				FROM consumed c
+				JOIN hrms.user_account u ON u.id = c.user_id
+				WHERE u.is_deleted = false
+				""";
+		try (Connection conn = getConnection();
+				PreparedStatement stmt = conn.prepareStatement(sql)) {
+			stmt.setString(1, hashLaunchCode(code));
+			try (ResultSet rs = stmt.executeQuery()) {
+				if (rs.next()) {
+					return Optional.ofNullable(rs.getString("email"));
+				}
+			}
+		} catch (SQLException e) {
+			log.error("Could not consume RIS RMS launch code: {}", e.getMessage(), e);
+			throw new PortalAccessClient.Unavailable(e);
+		}
+		return Optional.empty();
+	}
+
+	private String hashLaunchCode(String code) {
+		try {
+			return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+					.digest(code.getBytes(StandardCharsets.UTF_8)));
+		} catch (NoSuchAlgorithmException e) {
+			throw new IllegalStateException("SHA-256 unavailable", e);
+		}
 	}
 
 	/**
@@ -289,7 +340,7 @@ public class RisPortalEmployeeService {
 		return Set.copyOf(ids);
 	}
 
-	private Connection getConnection() throws Exception {
+	private Connection getConnection() throws SQLException {
 		return DriverManager.getConnection(portalDbUrl, portalDbUser, portalDbPassword);
 	}
 }

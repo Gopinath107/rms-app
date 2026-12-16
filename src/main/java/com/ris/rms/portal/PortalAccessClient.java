@@ -79,5 +79,6 @@ public class PortalAccessClient {
 
     public static class Unavailable extends RuntimeException {
         public Unavailable() { super("RIS Portal access verification is temporarily unavailable. Please retry."); }
+        public Unavailable(Throwable cause) { super("RIS Portal access verification is temporarily unavailable. Please retry.", cause); }
     }
 }

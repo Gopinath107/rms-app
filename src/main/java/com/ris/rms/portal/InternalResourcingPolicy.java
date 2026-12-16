@@ -16,24 +16,14 @@ public class InternalResourcingPolicy {
 
     public boolean enabled() { return properties.isEnabled(); }
 
-    /** Staff account administration is independent from eligibility for job demands. */
+    /** Staff account administration and internal resourcing are not filtered by RIS Portal eligibility. */
     public boolean filterDirectory() {
-        if (!enabled()) return false;
-        if (org.springframework.web.context.request.RequestContextHolder.getRequestAttributes()
-                instanceof org.springframework.web.context.request.ServletRequestAttributes attributes) {
-            var request = attributes.getRequest();
-            Object value = request.getAttribute(PortalAccessClient.Access.class.getName());
-            if ("RMS_ACCOUNT".equals(request.getParameter("purpose")) && value instanceof PortalAccessClient.Access access
-                    && access.permissions().contains("RMS_ADMIN")) return false;
-        }
-        return true;
+        return false;
     }
 
     public Set<Long> eligible(long companyId) { return client.eligible(companyId); }
 
     public void requireAvailable(long employeeId) {
-        if (!enabled()) return;
-        var employee = employees.findById(employeeId).orElseThrow(() -> new AccessDeniedException("Internal employee not found"));
-        if (!eligible(employee.getCompanyId()).contains(employeeId)) throw new AccessDeniedException("This internal employee is not available for resourcing in RIS Portal");
+        // Resourcing eligibility in RIS Portal is no longer enforced.
     }
 }

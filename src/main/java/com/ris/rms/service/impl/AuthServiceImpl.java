@@ -22,13 +22,19 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import com.ris.rms.entity.PasswordResetToken;
 import com.ris.rms.repository.PasswordResetTokenRepository;
 import com.ris.rms.service.EmailService;
+import com.ris.rms.dto.AuthRoleOptionDto;
 
 @Slf4j
 @Service
@@ -52,11 +58,29 @@ public class AuthServiceImpl implements AuthService {
 			throw new IllegalArgumentException("email and password are required");
 		}
 
-		// Single-Source Identity: authenticate strictly against RIS Portal (hrms.user_account + hrms.employee)
+		// RIS Portal remains the identity source; RMS never needs a copied password.
 		RisPortalEmployeeService.PortalUserAuth portalUser = risPortalEmployeeService
 				.authenticate(email, password, passwordHashUtil)
 				.orElseThrow(() -> new IllegalArgumentException("Invalid RIS Portal credentials"));
 
+		return createAuthenticatedUser(portalUser, requestedRoleId);
+	}
+
+	@Override
+	public AuthUserDto loginWithRmsLaunchCode(String code) {
+		RisPortalEmployeeService.PortalUserAuth portalUser = risPortalEmployeeService.consumeRmsLaunchCode(code)
+				.flatMap(risPortalEmployeeService::findUserAuth)
+				.orElseThrow(() -> new IllegalArgumentException("RMS launch code is invalid or expired"));
+		if (Boolean.FALSE.equals(portalUser.isActive()) || Boolean.TRUE.equals(portalUser.isLocked())) {
+			throw new AccessDeniedException("Your RIS Portal account is inactive or locked.");
+		}
+		if (!portalUser.hasRmsAccess()) {
+			throw new AccessDeniedException("Your RMS access has not been granted or was removed in RIS Portal");
+		}
+		return createAuthenticatedUser(portalUser, null);
+	}
+
+	private AuthUserDto createAuthenticatedUser(RisPortalEmployeeService.PortalUserAuth portalUser, Long requestedRoleId) {
 		// Only active RIS Portal employees can log into RMS
 		if (portalUser.employeeId() == null) {
 			throw new AccessDeniedException("Only active RIS Portal employees can log into RMS");
@@ -127,6 +151,7 @@ public class AuthServiceImpl implements AuthService {
 			out.setRoleId(finalRoleId);
 			roleRepo.findById(finalRoleId).map(Role::getRoleName).ifPresent(out::setRoleName);
 		}
+		out.setAvailableRoles(resolveRoleOptions(myRoles));
 
 		String token = jwtUtil.generateToken(authenticatedEmail, authenticatedEmail, userId);
 		out.setToken(token);
@@ -138,38 +163,51 @@ public class AuthServiceImpl implements AuthService {
 		if (portalUser.isSuperAdmin() || (portalUser.rmsPermissions() != null && portalUser.rmsPermissions().contains("RMS_ADMIN"))) {
 			return List.of(6L, 1L, 2L, 3L, 4L, 5L, 7L);
 		}
-		return List.of(mapPortalRoleToRmsRoleId(portalUser.roles()));
+		return mapPortalRolesToRmsRoleIds(portalUser.roles());
 	}
 
-	private Long mapPortalRoleToRmsRoleId(List<String> portalRoles) {
+	static List<Long> mapPortalRolesToRmsRoleIds(List<String> portalRoles) {
 		if (portalRoles == null || portalRoles.isEmpty()) {
-			return 3L;
+			return List.of(3L);
 		}
-		for (String r : portalRoles) {
-			String upper = r.toUpperCase();
-			if (upper.contains("SUPER_ADMIN") || upper.contains("IT_ADMIN") || upper.contains("SYSTEM_ADMIN")) {
-				return 6L;
-			}
-			if (upper.contains("HR")) {
-				return 1L;
-			}
-			if (upper.contains("PMO")) {
-				return 3L;
-			}
-			if (upper.contains("PROJECT_MANAGER") || upper.contains("MANAGER")) {
-				return 2L;
-			}
-			if (upper.contains("PORTFOLIO")) {
-				return 4L;
-			}
-			if (upper.contains("SALES")) {
-				return 5L;
-			}
-			if (upper.contains("INTERVIEW") || upper.contains("PANEL")) {
-				return 7L;
+		Set<Long> roleIds = new LinkedHashSet<>();
+		for (String portalRole : portalRoles) {
+			Long roleId = mapPortalRoleToRmsRoleId(portalRole);
+			if (roleId != null) {
+				roleIds.add(roleId);
 			}
 		}
-		return 3L;
+		return roleIds.isEmpty() ? List.of(3L) : List.copyOf(roleIds);
+	}
+
+	private static Long mapPortalRoleToRmsRoleId(String portalRole) {
+		if (portalRole == null || portalRole.isBlank()) return null;
+		String upper = portalRole.toUpperCase(java.util.Locale.ROOT);
+		if (upper.contains("SUPER_ADMIN") || upper.contains("IT_ADMIN") || upper.contains("SYSTEM_ADMIN")) return 6L;
+		if (upper.contains("HR")) return 1L;
+		if (upper.contains("PMO")) return 3L;
+		if (upper.contains("PORTFOLIO")) return 4L;
+		if (upper.contains("SALES")) return 5L;
+		if (upper.contains("INTERVIEW") || upper.contains("PANEL")) return 7L;
+		if (upper.contains("PROJECT_MANAGER") || upper.equals("PM") || upper.contains("MANAGER")) return 2L;
+		return null;
+	}
+
+	private List<AuthRoleOptionDto> resolveRoleOptions(List<Long> roleIds) {
+		if (roleIds == null || roleIds.isEmpty()) return List.of();
+		Set<Long> uniqueRoleIds = new LinkedHashSet<>(roleIds);
+		Map<Long, Role> rolesById = new HashMap<>();
+		for (Role role : roleRepo.findAllById(uniqueRoleIds)) {
+			rolesById.put(role.getRoleId(), role);
+		}
+		List<AuthRoleOptionDto> options = new ArrayList<>();
+		for (Long roleId : uniqueRoleIds) {
+			Role role = rolesById.get(roleId);
+			if (role != null && role.getRoleName() != null && !role.getRoleName().isBlank()) {
+				options.add(new AuthRoleOptionDto(role.getRoleId(), role.getRoleName()));
+			}
+		}
+		return List.copyOf(options);
 	}
 
 	@Override

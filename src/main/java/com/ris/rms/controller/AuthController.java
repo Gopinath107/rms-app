@@ -40,6 +40,28 @@ public class AuthController {
         }
     }
 
+    @PostMapping("/sso/exchange")
+    public ResponseEntity<Map<String, Object>> exchangeRmsLaunchCode(@RequestBody Map<String, String> body) {
+        try {
+            AuthUserDto user = authService.loginWithRmsLaunchCode(body != null ? body.get("code") : null);
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
+                    .body(Map.of("result", user, "success", true, "errors", List.of(), "errorCount", 0));
+        } catch (org.springframework.security.access.AccessDeniedException e) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .cacheControl(CacheControl.noStore())
+                    .body(Map.of("success", false, "message", e.getMessage(), "errors", List.of(e.getMessage())));
+        } catch (com.ris.rms.portal.PortalAccessClient.Unavailable e) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .cacheControl(CacheControl.noStore())
+                    .body(Map.of("success", false, "message", e.getMessage(), "errors", List.of(e.getMessage())));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .cacheControl(CacheControl.noStore())
+                    .body(Map.of("success", false, "message", e.getMessage(), "errors", List.of(e.getMessage())));
+        }
+    }
+
     @PostMapping("/forgot-password/send-otp")
     public ResponseEntity<Map<String, Object>> sendOtp(@RequestBody Map<String, String> body) {
         Map<String, Object> resp = new LinkedHashMap<>();

@@ -43,7 +43,8 @@ public class PortalAccessFilter extends OncePerRequestFilter {
                 || path.startsWith("/api/user-activity/")) { chain.doFilter(request, response); return; }
         try {
             String key = request.getHeader("X-RIS-Integration-Key");
-            if (key != null && !properties.getIntegrationKey().isBlank() && request.getMethod().equals("GET") && SERVICE_READS.contains(path)
+            boolean isServiceCall = request.getMethod().equals("GET") && SERVICE_READS.contains(path);
+            if (key != null && !properties.getIntegrationKey().isBlank() && isServiceCall
                     && MessageDigest.isEqual(key.getBytes(StandardCharsets.UTF_8), properties.getIntegrationKey().getBytes(StandardCharsets.UTF_8))) {
                 var authentication = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken("RIS_INTEGRATION", null, List.of());
                 SecurityContextHolder.getContext().setAuthentication(authentication);

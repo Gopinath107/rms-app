@@ -23,8 +23,7 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * One-way synchronization from RIS Portal (hrms) to RMS (rms.employee & rms.department).
- * Syncs only active development/delivery employees (BILLABLE, BENCH, INTERNAL_PROJECT)
- * and explicitly excludes Management, IT Admins, Administration, HR, and Marketing.
+ * Syncs active, non-deleted employees in the Development department.
  * Never writes back to RIS Portal (hrms): records added manually in RMS stay strictly in RMS.
  */
 @Slf4j
@@ -34,20 +33,7 @@ public class RisPortalEmployeeSyncService {
 	private static final long SYNC_COOLDOWN_MS = 10_000L;
 	private static final long RMS_COMPANY_ID = 1L;
 
-	private static final Set<String> DEV_RESOURCE_STATUSES = Set.of("BILLABLE", "BENCH", "INTERNAL_PROJECT");
-	private static final Set<String> EXCLUDED_DEPARTMENTS = Set.of(
-			"MANAGEMENT",
-			"EXECUTIVE MANAGEMENT",
-			"IT TEAM",
-			"ADMIN & FACILITIES",
-			"HUMAN RESOURCES",
-			"FINANCE & ACCOUNTS",
-			"MARKETING",
-			"SALES & MARKETING",
-			"DIGITAL MARKETING",
-			"TALENT ACQUISITION",
-			"PROJECT MANAGEMENT OFFICE"
-	);
+	private static final String DEVELOPMENT_DEPARTMENT = "DEVELOPMENT";
 
 	private final JdbcTemplate jdbc;
 	private TransactionTemplate syncTxTemplate;
@@ -150,16 +136,11 @@ public class RisPortalEmployeeSyncService {
 					boolean isDeleted = rs.getBoolean("is_deleted");
 					String resStatus = trimUpper(rs.getString("resource_status"));
 					String deptName = trimToNull(rs.getString("department_name"));
-					String deptUpper = deptName != null ? deptName.toUpperCase(Locale.ROOT) : "";
 
 					String officialEmail = trimToNull(rs.getString("official_email"));
 					String personalEmail = trimToNull(rs.getString("personal_email"));
 
-					boolean isDev = !isDeleted
-							&& isActive
-							&& resStatus != null
-							&& DEV_RESOURCE_STATUSES.contains(resStatus)
-							&& !EXCLUDED_DEPARTMENTS.contains(deptUpper);
+					boolean isDev = isEligibleDevelopmentEmployee(isActive, isDeleted, deptName);
 
 					if (!isDev) {
 						if (officialEmail != null) nonDevOrInactiveEmails.add(officialEmail.toLowerCase(Locale.ROOT));
@@ -463,7 +444,15 @@ public class RisPortalEmployeeSyncService {
 	private static String mapStatus(String resourceStatus) {
 		if ("BILLABLE".equalsIgnoreCase(resourceStatus)) return "Billable";
 		if ("INTERNAL_PROJECT".equalsIgnoreCase(resourceStatus)) return "Internal";
-		return "Bench";
+		if ("BENCH".equalsIgnoreCase(resourceStatus)) return "Bench";
+		if (resourceStatus == null || resourceStatus.isBlank()) return "Unassigned";
+		return Arrays.stream(resourceStatus.trim().replace('_', ' ').toLowerCase(Locale.ROOT).split("\\s+"))
+				.map(word -> Character.toUpperCase(word.charAt(0)) + word.substring(1))
+				.collect(java.util.stream.Collectors.joining(" "));
+	}
+
+	static boolean isEligibleDevelopmentEmployee(boolean isActive, boolean isDeleted, String departmentName) {
+		return isActive && !isDeleted && DEVELOPMENT_DEPARTMENT.equals(trimUpper(departmentName));
 	}
 
 	private static String mapEmploymentType(String empType) {
